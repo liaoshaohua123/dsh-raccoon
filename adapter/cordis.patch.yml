@@ -1,0 +1,6 @@
+- insert:
+    - id: raccoon-thinking-adapter
+      name: '@liaoshaohua123/dsh-raccoon-adapter'
+      config:
+        defaultEffort: medium
+        diagnostics: true

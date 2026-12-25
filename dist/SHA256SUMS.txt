@@ -1,0 +1,2 @@
+b48e496454831526cb41a62fe646742222bfd6c25aa9c8ecd392629c783cbbdd  liaoshaohua123-dsh-raccoon-adapter-0.3.8.tgz
+a49f61cea706ee7e010b6fa19d00cfa538967dcef15799e0cd99498830a4909b  liaoshaohua123-dsh-raccoon-status-1.8.3.tgz

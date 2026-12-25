@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Raccoon status">
+  <rect width="36" height="36" rx="9" fill="#1f2430"/>
+  <path d="M7.5 15.2c0-2.4 1.9-4.3 4.3-4.3h12.4c2.4 0 4.3 1.9 4.3 4.3v6.1c0 2.4-1.9 4.3-4.3 4.3H11.8a4.3 4.3 0 0 1-4.3-4.3Z" fill="none" stroke="#7fb2ff" stroke-width="1.9"/>
+  <path d="M12.2 11.4 10.1 7.9M23.8 11.4l2.1-3.5" fill="none" stroke="#7fb2ff" stroke-width="1.9" stroke-linecap="round"/>
+  <circle cx="14.3" cy="18.1" r="1.7" fill="#7fb2ff"/>
+  <circle cx="21.7" cy="18.1" r="1.7" fill="#7fb2ff"/>
+</svg>

@@ -1,0 +1,46 @@
+{
+  "name": "@liaoshaohua123/dsh-raccoon-status",
+  "version": "1.8.3",
+  "private": true,
+  "description": "SenseTime Raccoon multi-account book, per-account daily check-in, login, credits, token and model-catalog status inside DSH Settings",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "accounts.js",
+    "endpoints.js",
+    "desktop.js",
+    "login.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "checkin.js",
+    "test/*.mjs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}
