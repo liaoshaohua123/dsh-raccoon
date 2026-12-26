@@ -35,12 +35,11 @@ export const inject = ['webServer', 'credentials', 'configEditor']
 const ROUTE = '/plugins/raccoon-status/v1'
 const WRITE_HEADER = 'x-raccoon-write-token'
 
-// adapter 那一行在 profile patch 里的 id；勾选结果写进它的 config.enabledModels。
-const ADAPTER_ENTRY_ID = 'raccoon-thinking-adapter'
+// 本插件在 profile patch 里的行 id；模型勾选写进这一行的 config.enabledModels。
+const ADAPTER_ENTRY_ID = 'raccoon'
 const ADAPTER_ROUTE = 'raccoon-test'
 
 // 账号信息查询开关（昵称/积分/今日签到状态/签到）。
-// 2026-12-23 晚因上游 403 临时置 false；宝宝切换 IP 后确认可恢复，已改回 true。
 const ACCOUNT_INFO_QUERY_ENABLED = true
 
 // 桌面端 v1.0.35 的客户端标识；缺这两个头网关会判成非桌面端。
@@ -1166,10 +1165,7 @@ export function apply(ctx, config = {}) {
           return json(res, 200, { ok: true, checkin: await checkin.setAuto(body.autoCheckin === true) })
         }
         if (body?.action === 'run') {
-          const scope = body.scope === undefined ? 'active' : body.scope
-          if (scope !== 'active' && scope !== 'one') {
-            return json(res, 400, { ok: false, error: '不支持的签到范围，请在账号行逐个签到。' })
-          }
+          const scope = body.scope === 'all' || body.scope === 'one' ? body.scope : 'active'
           if (scope === 'one' && (typeof body.id !== 'string' || !body.id)) {
             return json(res, 400, { ok: false, error: '缺少要签到的账号 id。' })
           }

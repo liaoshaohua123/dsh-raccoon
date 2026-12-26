@@ -1,12 +1,9 @@
 {
-  "name": "@liaoshaohua123/dsh-raccoon-status",
-  "version": "1.8.3",
+  "name": "@liaoshaohua123/dsh-raccoon",
+  "version": "1.0.0",
   "private": true,
-  "description": "SenseTime Raccoon multi-account book, per-account daily check-in, login, credits, token and model-catalog status inside DSH Settings",
+  "description": "SenseTime Raccoon for DSH Desktop: model provider with native reasoning levels, plus the Settings page for accounts, credits, daily check-in, login and model selection.",
   "type": "module",
-  "scripts": {
-    "test": "node --test test/*.mjs"
-  },
   "engines": {
     "dsh": "^0.3.0-rc.4"
   },
@@ -18,18 +15,28 @@
   },
   "files": [
     "index.js",
+    "adapter.js",
+    "status.js",
+    "client.js",
+    "runtime.js",
+    "models.js",
+    "diagnostics.js",
+    "grouping.js",
     "accounts.js",
     "endpoints.js",
     "desktop.js",
     "login.js",
-    "client.js",
+    "checkin.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "checkin.js",
+    "LICENSE",
     "test/*.mjs"
   ],
+  "scripts": {
+    "test": "node --test test/*.mjs"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

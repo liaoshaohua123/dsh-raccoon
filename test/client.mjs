@@ -236,7 +236,7 @@ function loadSection({ responses = {}, onRequest, onCaptcha, onScript, onInit, s
   globalThis.window = {
     __ModuleLoader__: {
       load({ id, factory }) {
-        assert.equal(id, '@liaoshaohua123/dsh-raccoon-status')
+assert.equal(id, '@liaoshaohua123/dsh-raccoon')
         captured = factory(name => {
           assert.equal(name, 'react')
           return mini.React
@@ -401,7 +401,7 @@ test('switching to the add-account page keeps login and desktop sync off the acc
       '/sync': {
         ok: true,
         desktop: {
-          found: true, file: 'C:\\Temp\\raccoon\\.office-raccoon\\auth.json', state: 'other',
+          found: true, file: 'fixtures/auth.json', state: 'other',
           enabled: true, updatedAt: '2026-12-21T09:00:00.000Z', expiresAt: '2027-01-20T09:00:00.000Z', daysLeft: 29,
         },
       },
@@ -813,7 +813,7 @@ test('row check-in claims and refreshes only the selected inactive account', asy
   assert.match(restored.page, /开始单号签到[\s\S]*领取接口确认到账/)
 })
 
-test('one row locks all actions until its claim completes', async t => {
+test('batch is disabled; one row locks all actions until its claim completes', async t => {
   const rows = OVERVIEW.accounts.slice(0, 2)
   let currentVerification
   let completeClaim
@@ -837,6 +837,10 @@ test('one row locks all actions until its claim completes', async t => {
   const posts = () => requests.filter(r => r.path === '/checkin' && r.method === 'POST').map(r => r.body)
   const render = () => mini.run(() => section.component({ t: k => k }))
   const first = await render()
+  const batch = first.buttonProps.find(button => button.label === '全部账号签到')
+  assert.equal(batch.disabled, true)
+  assert.equal(batch.onClick, undefined)
+  assert.match(batch.className, /rcs-batch-off/)
   const staleStart = first.handlers.get('签到')[0]
   staleStart()
   staleStart()
@@ -848,7 +852,7 @@ test('one row locks all actions until its claim completes', async t => {
   assert.match(verifying.page, /已调用安全验证触发按钮，等待反馈/)
   assert.doesNotMatch(verifying.page, /收到 SDK 成功回调/)
   assert.notEqual(verifying.buttonProps.find(button => button.label === '复制日志').disabled, true)
-  for (const label of ['自动签到：关', '签到', '签到中…', '移除', '刷新全部账号', '模型管理']) {
+  for (const label of ['全部账号签到', '自动签到：关', '签到', '签到中…', '移除', '刷新全部账号', '模型管理']) {
     const matches = verifying.buttonProps.filter(button => button.label === label)
     assert.ok(matches.length && matches.every(button => button.disabled === true), `${label} 应锁定`)
   }
@@ -858,7 +862,7 @@ test('one row locks all actions until its claim completes', async t => {
   await until(() => completeClaim)
   const submitting = await render()
   assert.match(submitting.page, /验证已完成，正在提交领取/)
-  assert.ok(submitting.buttonProps.find(button => button.label === '自动签到：关').disabled)
+  assert.ok(submitting.buttonProps.find(button => button.label === '全部账号签到').disabled)
   assert.ok(!submitting.buttons.includes('结束等待'))
   assert.deepEqual(posts().map(body => body.action), ['run', 'claim'])
 
@@ -870,6 +874,7 @@ test('one row locks all actions until its claim completes', async t => {
     { action: 'claim', ticket: `ticket-${rows[0].id}`, captchaParam: 'captcha-param-123' },
   ])
   assert.match(after.page, /「甲号」：到账/)
+  assert.equal(after.buttonProps.find(button => button.label === '全部账号签到').disabled, true)
   assert.equal(after.buttonProps.find(button => button.label === '签到').disabled, false)
 })
 

@@ -37,7 +37,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@liaoshaohua123/dsh-raccoon-status',
+  id: '@liaoshaohua123/dsh-raccoon',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -56,6 +56,7 @@ window.__ModuleLoader__.load({
 .rcs-btn{height:32px;padding:0 12px;border-radius:var(--dsw-radius-md);border:0.5px solid var(--rcs-line);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .rcs-btn:hover:not([disabled]){border-color:var(--dsw-alias-border-l2)}
 .rcs-btn[disabled]{opacity:.55;cursor:default}
+.rcs-btn.rcs-batch-off{color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);cursor:not-allowed}
 .rcs-claim-help{display:grid;gap:5px;padding:9px 12px;border:1px solid var(--rcs-line);border-radius:var(--dsw-radius-md);overflow-wrap:anywhere}
 .rcs-btn.sm{height:26px;padding:0 9px;font-size:12px;border-radius:var(--dsw-radius-sm)}
 .rcs-btn.primary{background:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);color:#fff;font-weight:500}
@@ -258,7 +259,7 @@ window.__ModuleLoader__.load({
     const TRACE_KEY = 'raccoon-status:checkin-log:v1';
     const TRACE_LIMIT = 100;
     const TRACE_EVENTS = Object.freeze({
-      single: '开始单号签到', account: '开始处理本次第几个账号',
+      single: '开始单号签到', batch: '开始批量签到 · 账号数', account: '开始处理本次第几个账号',
       prepare: '预检：开始请求', prepared: '预检完成，需要安全验证', already: '预检确认今日已领取',
       precheckOther: '预检结束，未进入安全验证', precheckUnexpected: '预检响应缺少有效的签到结果',
       writeContext: '正在获取本机写入许可', requestSent: '正在发送请求', responseHttp: '本机接口 HTTP',
@@ -1141,6 +1142,10 @@ window.__ModuleLoader__.load({
       const checkinControls = checkinUnsupported ? null : h(React.Fragment, null,
         h('div', { className: 'rcs-chooser-actions' },
           h('button', {
+            className: 'rcs-btn rcs-batch-off', type: 'button', disabled: true,
+            title: '批量签到暂未开放，请使用账号行的「签到」。',
+          }, '全部账号签到'),
+          h('button', {
             className: 'rcs-btn', type: 'button', 'aria-pressed': autoOn, disabled: Boolean(checkinBusy) || queryDisabled,
             title: '启动时只检查当前账号，不弹安全验证；待领取时可点账号行的「签到」。',
             onClick: () => void toggleCheckinAuto(!autoOn),
@@ -1788,7 +1793,7 @@ window.__ModuleLoader__.load({
 
         ctx.effect(() => {
           const style = document.createElement('style');
-          style.dataset.plugin = 'dsh-raccoon-status';
+  style.dataset.plugin = 'dsh-raccoon';
           style.textContent = CSS;
           document.head.appendChild(style);
           return () => { if (style.parentNode) style.parentNode.removeChild(style); };

@@ -12,8 +12,8 @@ test('defaults all point at the default origin', () => {
   assert.equal(DEFAULT_ENDPOINTS.catalogUrl, `${DEFAULT_API_ORIGIN}/api/web/llm/v2/model_catalog`)
 })
 
-test('apiOrigin from config or environment replaces every derived address', () => {
-  const fromConfig = resolveEndpoints({ apiOrigin: 'https://mirror.example.com/' }, {})
+test('statusApiOrigin from config or environment replaces every derived address', () => {
+  const fromConfig = resolveEndpoints({ statusApiOrigin: 'https://mirror.example.com/' }, {})
   assert.equal(fromConfig.apiOrigin, 'https://mirror.example.com')
   assert.equal(fromConfig.authorizeUrl, 'https://mirror.example.com/authorize')
   assert.equal(fromConfig.userInfoUrl, 'https://mirror.example.com/api/web/auth/v1/user_info')
@@ -22,7 +22,7 @@ test('apiOrigin from config or environment replaces every derived address', () =
   assert.equal(fromEnv.balanceUrl, 'https://env.example.com/api/web/points/v1/balance')
 
   const configWins = resolveEndpoints(
-    { apiOrigin: 'https://cfg.example.com' },
+    { statusApiOrigin: 'https://cfg.example.com' },
     { RACCOON_STATUS_API_ORIGIN: 'https://env.example.com' },
   )
   assert.equal(configWins.apiOrigin, 'https://cfg.example.com')
@@ -30,7 +30,7 @@ test('apiOrigin from config or environment replaces every derived address', () =
 
 test('explicit per-endpoint overrides win, and bad addresses are rejected', () => {
   const custom = resolveEndpoints({
-    apiOrigin: 'https://mirror.example.com',
+    statusApiOrigin: 'https://mirror.example.com',
     authorizeUrl: 'https://login.example.com/auth',
     exchangeUrl: 'https://login.example.com/token',
   }, {})
@@ -38,8 +38,8 @@ test('explicit per-endpoint overrides win, and bad addresses are rejected', () =
   assert.equal(custom.exchangeUrl, 'https://login.example.com/token')
   assert.equal(custom.userInfoUrl, 'https://mirror.example.com/api/web/auth/v1/user_info')
 
-  assert.throws(() => resolveEndpoints({ apiOrigin: 'ftp://bad.example.com' }, {}))
-  assert.throws(() => resolveEndpoints({ apiOrigin: 'not a url' }, {}))
+  assert.throws(() => resolveEndpoints({ statusApiOrigin: 'ftp://bad.example.com' }, {}))
+  assert.throws(() => resolveEndpoints({ statusApiOrigin: 'not a url' }, {}))
 })
 
 test('the login flow uses the configured authorize url', async () => {

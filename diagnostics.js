@@ -75,12 +75,10 @@ export function protocol(send, translate, record) {
       onPayload: async (body, selected) => {
         const previous = await options?.onPayload?.(body, selected)
         const result = translate(previous ?? body, selected)
-        if (model.thinkingLevelMap) {
-          if (model.thinkingLevelMap[effort] !== result.raccoon_thinking_level) {
-            throw new Error('档位与模型声明不一致，请重新选择思考等级。')
-          }
-          wire = typeof result.raccoon_thinking_level === 'string' ? result.raccoon_thinking_level : null
+        if (model.thinkingLevelMap[effort] !== result.raccoon_thinking_level) {
+          throw new Error('档位与模型声明不一致，请重新选择思考等级。')
         }
+        wire = result.raccoon_thinking_level
         return result
       },
       onProviderStreamEvent: (event, selected) => {

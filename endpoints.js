@@ -2,9 +2,9 @@
  * 小浣熊上游地址。
  *
  * 这里只保留「默认值」：实际地址优先取插件配置里的显式覆盖
- * （apiOrigin / userInfoUrl / balanceUrl / catalogUrl / authorizeUrl / exchangeUrl），
+ * （statusApiOrigin / userInfoUrl / balanceUrl / catalogUrl / authorizeUrl / exchangeUrl），
  * 其次取环境变量 RACCOON_STATUS_API_ORIGIN，最后才回落到默认源站。
- * 账号/模型/登录相关路径统一使用 resolveEndpoints() 的结果；每日签到固定走官网源站（见 checkin.js）。
+ * 代码别处一律用 resolveEndpoints() 的结果，不再写死任何地址。
  */
 
 export const DEFAULT_API_ORIGIN = 'https://xiaohuanxiong.com'
@@ -56,7 +56,7 @@ export const DEFAULT_ENDPOINTS = build(DEFAULT_API_ORIGIN, {})
  * @param {NodeJS.ProcessEnv} [env] 环境变量，测试可替换。
  */
 export function resolveEndpoints(config = {}, env = process.env) {
-  const configured = clean(config && config.apiOrigin) || clean(env && env.RACCOON_STATUS_API_ORIGIN) || DEFAULT_API_ORIGIN
-  const origin = requireUrl(configured, 'apiOrigin')
+  const configured = clean(config && config.statusApiOrigin) || clean(env && env.RACCOON_STATUS_API_ORIGIN) || DEFAULT_API_ORIGIN
+  const origin = requireUrl(configured, 'statusApiOrigin')
   return build(origin, config || {})
 }

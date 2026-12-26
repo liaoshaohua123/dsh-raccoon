@@ -8,48 +8,8 @@ import { Socket } from 'node:net'
 
 // Isolated Node test process. Block socket creation even if SDK fetch selection changes.
 Socket.prototype.connect = () => { throw new Error('Network disabled for offline tests') }
-
-const LEVEL_LABELS = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' }
-// Mirrors the upstream model_catalog shape: nine visible models plus hidden routes.
-const spec = [
-  ['sn-sensenova-6-9-flash', 'SenseNova-6.9-Flash', { off: true, levels: { low: 1, high: 3, max: 5 }, vision: true }],
-  ['sn-sensenova-6-8-flash-lite', 'SenseNova-6.8-Flash-Lite', { off: true, levels: { minimal: 1, low: 2, high: 4, max: 5 }, vision: true, contextWindow: 262144, maxTokens: 65536 }],
-  ['sn-deepseek-v4-1-flash-1017', 'DeepSeek-V4.1-Flash-1017', { off: true, levels: { minimal: 1, medium: 3, max: 5 }, vision: true }],
-  ['sn-deepseek-v4-1-flash-1214', 'DeepSeek-V4.1-Flash-1214', { off: true, levels: { minimal: 1, medium: 3, max: 5 }, vision: true }],
-  ['sn-qwen4-max', 'Qwen4-Max', { off: true, levels: { minimal: 1, medium: 3, max: 5 } }],
-  ['sn-minimax-m4', 'MiniMax-M4', { levels: { minimal: 1, low: 2, medium: 3, high: 4, max: 5 }, maxTokens: 262144 }],
-  ['sn-glm-5-4', 'GLM-5.4', { levels: { minimal: 1, medium: 3, max: 5 } }],
-  ['sn-glm-5-3-flash', 'GLM-5.3-Flash', { levels: { minimal: 1, medium: 3, max: 5 } }],
-  ['sn-kimi-k3-1-pro', 'Kimi-K3.1-Pro', { levels: { minimal: 1, medium: 3, max: 5 }, vision: true }],
-  ['raccoon-8c4485', 'Raccoon internal', { visible: false, levels: { minimal: 1, medium: 3, max: 5 } }],
-  ['raccoon-19b265', 'Raccoon no-thinking', { visible: false, levels: {} }],
-]
-function catalogFixture() {
-  return { code: 0, message: 'success', data: { categories: [{ type: 'chat', default_model: 'raccoon-8c4485', models: spec.map(([id, label, o]) => ({
-    name: id, model_name: id, description: label, visible: o.visible !== false,
-    tags: o.vision ? ['general', 'vision'] : ['general'],
-    params: {
-      context_window: o.contextWindow ?? 1000000,
-      max_tokens: o.maxTokens ?? 100000,
-      raccoon_thinking: {
-        supported: true, managed: true,
-        can_disable: o.off === true,
-        default_level: o.off ? 'off' : 'level_1',
-        display_levels: Object.entries(o.levels).map(([key, n]) => ({ value: `level_${n}`, label: LEVEL_LABELS[key] })),
-      },
-    },
-  })) }] } }
-}
-const catalogRequests = []
-let catalogFailure = false
 const requests = []
 globalThis.fetch = async (url, init) => {
-  const href = String(url)
-  if (href.endsWith('/model_catalog')) {
-    catalogRequests.push({ url: href, headers: new Headers(init.headers) })
-    if (catalogFailure) return new Response('{"code":500}', { status: 500 })
-    return new Response(JSON.stringify(catalogFixture()), { headers: { 'content-type': 'application/json' } })
-  }
   const body = JSON.parse(init.body)
   requests.push({ url: String(url), body, headers: new Headers(init.headers) })
   const tool = body.tools?.[0]?.function?.name
@@ -72,7 +32,7 @@ globalThis.fetch = async (url, init) => {
 }
 
 const { apply, Config, name } = await import('../index.js')
-const { translate, createModels, normalizeCatalog } = await import('../models.js')
+const { translate, createModels } = await import('../models.js')
 const provider = 'raccoon-test'
 const root = path => new URL('../' + path, import.meta.url)
 const read = path => readFileSync(root(path), 'utf8')
@@ -101,8 +61,13 @@ const adapter = mount({ ...row.config, diagnostics: false })
 const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 const three = { minimal: 1, medium: 3, max: 5 }
 const toggle = { off: 0, ...three }
-const expected = Object.fromEntries(spec.filter(([, , o]) => o.visible !== false)
-  .map(([id, , o]) => [id, { ...(o.off ? { off: 0 } : {}), ...o.levels }]))
+const expected = {
+  'sn-sensenova-6-9-flash': { off: 0, low: 1, high: 3, max: 5 },
+  'sn-sensenova-6-8-flash-lite': { off: 0, minimal: 1, low: 2, high: 4, max: 5 },
+  'sn-deepseek-v4-1-flash-1017': toggle, 'sn-deepseek-v4-1-flash-1214': toggle,
+  'sn-qwen4-max': toggle, 'sn-minimax-m4': { minimal: 1, low: 2, medium: 3, high: 4, max: 5 },
+  'sn-glm-5-4': three, 'sn-glm-5-3-flash': three, 'sn-kimi-k3-1-pro': three,
+}
 async function call(model, reasoningEffort, extra = {}, instance = adapter) {
   const prepared = await instance.prepareCall(provider, model)
   const chunks = []
@@ -313,83 +278,13 @@ test('499 rewrite only applies to an empty-output terminal error', async () => {
   const other = { type: 'error', error: { ...error, errorMessage: '400: {"type":"invalid_request_error","message":"bad param"}' } }
   assert.equal(rewriteUpstreamAbortEvent(other), other)
 })
-test('upstream origin must be https except loopback', async () => {
-  const { resolveBaseUrl } = await import('../models.js')
-  assert.equal(resolveBaseUrl('https://mirror.example.com/'), 'https://mirror.example.com/api/web/llm/v2')
-  assert.equal(resolveBaseUrl('http://127.0.0.1:8080'), 'http://127.0.0.1:8080/api/web/llm/v2')
-  assert.equal(resolveBaseUrl('http://localhost:8080'), 'http://localhost:8080/api/web/llm/v2')
-  assert.equal(resolveBaseUrl('http://[::1]:8080'), 'http://[::1]:8080/api/web/llm/v2')
-  assert.throws(() => resolveBaseUrl('http://mirror.example.com'))
-  assert.throws(() => resolveBaseUrl('ftp://mirror.example.com'))
-  assert.throws(() => resolveBaseUrl('not a url'))
-})
 test('reject wrong route and invalid level; keep original payload immutable', () => {
-  const rows = normalizeCatalog(catalogFixture().data)
-  const model = createModels(rows)[0]
+  const model = createModels()[0]
   const body = Object.freeze({ model: model.id, reasoning_effort: 'level_5', tools: [] })
   assert.throws(() => translate(body, { ...model, provider: 'raccoon' }))
   assert.throws(() => translate({ ...body, reasoning_effort: 'level_2' }, model))
   assert.deepEqual(translate(body, model), { model: model.id, raccoon_thinking_level: 'level_5', tools: [] })
 })
-test('model catalog comes from the upstream model_catalog endpoint (same source as the settings list)', async () => {
-  const events = []
-  const a = mount({ ...row.config, diagnostics: false }, 'dummy', { emit: event => events.push(event) })
-  const list = await a.listModels(provider)
-  assert.deepEqual(list.map(m => m.id).sort(), Object.keys(expected).sort())
-  assert.deepEqual(list.map(m => m.name).sort(), spec.filter(([, , o]) => o.visible !== false).map(([, label]) => label).sort())
-  assert.ok(events.includes('llm/models-updated'))
-  const last = catalogRequests.at(-1)
-  assert.equal(last.url, 'https://xiaohuanxiong.com/api/web/llm/v2/model_catalog')
-  assert.equal(last.headers.get('authorization'), 'Bearer dummy')
-  assert.equal(last.headers.get('x-client-platform'), 'desktop-windows')
-  assert.equal(last.headers.get('x-client-version'), 'v1.0.35')
-  // 隐藏模型不能进入选择器（勾选了也忽略）；勾选的都不存在时退回可见模型。
-  const hidden = mount({ ...row.config, diagnostics: false, enabledModels: ['raccoon-8c4485'] })
-  assert.deepEqual((await hidden.listModels(provider)).map(m => m.id).sort(), Object.keys(expected).sort())
-  const mixed = mount({ ...row.config, diagnostics: false, enabledModels: ['raccoon-8c4485', 'sn-glm-5-4'] })
-  assert.deepEqual((await mixed.listModels(provider)).map(m => m.id), ['sn-glm-5-4'])
-  const stale = mount({ ...row.config, diagnostics: false, enabledModels: ['gone-model'] })
-  assert.deepEqual((await stale.listModels(provider)).map(m => m.id).sort(), Object.keys(expected).sort())
-})
-test('models without published thinking levels get no reasoning control and no thinking field', async () => {
-  const rows = normalizeCatalog({ categories: [{ type: 'chat', models: [{
-    name: 'sn-text-only', description: 'Text Only', visible: true, tags: [],
-    params: { context_window: 128000, max_tokens: 8192, raccoon_thinking: { supported: true, display_levels: [] } },
-  }] }] })
-  const plain = createModels(rows)[0]
-  assert.equal(plain.reasoning, false)
-  assert.equal(plain.thinkingLevelMap, undefined)
-  assert.deepEqual(translate({ model: plain.id, tools: [] }, plain), { model: plain.id, tools: [] })
-  assert.throws(() => translate({ model: plain.id, reasoning_effort: 'level_5' }, plain))
-})
-test('a failed catalog read yields no models instead of a stale static list', async () => {
-  catalogFailure = true
-  try {
-    const a = mount({ ...row.config, diagnostics: false })
-    assert.deepEqual(await a.listModels(provider), [])
-    catalogFailure = false
-    const b = mount({ ...row.config, diagnostics: false })
-    assert.deepEqual((await b.listModels(provider)).map(m => m.id).sort(), Object.keys(expected).sort())
-  } finally {
-    catalogFailure = false
-  }
-})
-const systems = body => body.messages.filter(message => message.role === 'system')
-test('caller system passes through unchanged', async () => {
-  await call('sn-glm-5-4', 'max')
-  assert.equal(systems(requests.at(-1).body).length, 0)
-  // A one-shot caller keeps its own system text, byte for byte.
-  await call('sn-glm-5-4', 'max', { system: 'caller prompt' })
-  const [merged] = systems(requests.at(-1).body)
-  assert.equal(systems(requests.at(-1).body).length, 1)
-  assert.equal(merged.content, 'caller prompt')
-  // Auxiliary purposes get the same passthrough.
-  await call('sn-glm-5-4', 'max', { purpose: 'session-title' })
-  assert.equal(systems(requests.at(-1).body).length, 0)
-  await call('sn-glm-5-4', 'max', { purpose: 'compaction' })
-  assert.equal(systems(requests.at(-1).body).length, 0)
-})
-
 const sessionA = 'ac58f53c-1f5c-48a8-a665-c80f55c8abc0'
 const sessionB = 'b9011721-eb15-488e-b222-07789ebfc6a2'
 const user = { id: 'user-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'fixture' }] }
@@ -453,7 +348,7 @@ test('official grouping headers: tool steps and retries share a turn; new turns 
   }
 })
 
-test('concurrent dialogs are isolated; only marked agent-loop requests are grouped', async () => {
+test('concurrent dialogs are isolated and only agent-loop requests are grouped', async () => {
   const { stream } = hostFixture()
   const signal = new AbortController().signal
   const start = requests.length
@@ -477,13 +372,8 @@ test('concurrent dialogs are isolated; only marked agent-loop requests are group
   assert.match(sessionBGroup, uuidV7)
   assert.notEqual(sessionBGroup, sessionB)
   assert.notEqual(sessionAGroup, sessionBGroup)
-  assert.match(byCap[261].turn, uuidV7)
-  assert.match(byCap[262].turn, uuidV7)
+  const turns = [261, 262].map(cap => byCap[cap].turn)
+  for (const turn of turns) assert.match(turn, uuidV7)
+  assert.notEqual(turns[0], turns[1])
   for (const cap of [263, 264, 265, 266, 267]) assert.deepEqual(byCap[cap], { session: null, turn: null })
-})
-
-test('config exposes only the supported settings keys', () => {
-  const config = Config({})
-  assert.deepEqual(Object.keys(config).sort(),
-    ['apiOrigin', 'defaultEffort', 'diagnostics', 'enabledModels', 'groupUsage'])
 })

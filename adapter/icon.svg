@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
-  <defs>
-    <linearGradient id="raccoon-levels" x1="8" y1="8" x2="28" y2="28" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#64B4D7"/><stop offset="1" stop-color="#5963C4"/>
-    </linearGradient>
-  </defs>
-  <path fill="url(#raccoon-levels)" d="M7 12a5 5 0 0 1 5-5h12a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5h-9l-5 3v-3.4A5 5 0 0 1 7 22z"/>
-  <path stroke="#FFF" stroke-width="2.6" stroke-linecap="round" d="M13 21v-3m5 3v-6m5 6v-9"/>
-</svg>

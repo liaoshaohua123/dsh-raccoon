@@ -1,10 +1,9 @@
 /**
  * 小浣熊每日积分签到 —— 现行协议（2026-12 起手动领取 + 阿里云安全验证）。
  *
- * 真号实测结论（2026-12-23，余额 2228 → 2528 实测到账）：
+ * 协议结论：
  *   - 旧端点 POST /desktop/v1/login/points/grant 是「桌面端首次登录奖励」接口，
- *     拿它当每日签到会返回 granted:false（社区 90dzdbm / dsh-checkin-all 均踩过这个坑，
- *     dsh-checkin-all issue #10 与 magpie 源码注释均确认）。
+ *     拿它当每日签到会返回 granted:false（社区已有多个实现踩过这个坑）。
  *   - 每日积分状态看 GET /office/v3/setting_info 的 data.daily_point_claim：
  *       { enabled, status: 'claimable' | 'claimed' | …, points, business_date_timestamp }
  *     `status='claimable'` = 今天还有一笔可领，`'claimed'` = 已领。
@@ -672,7 +671,11 @@ export class CheckinService {
       rows = allRows.filter(row => row.id === id)
       if (!id || !rows.length) throw new CheckinError('找不到要签到的账号。', 'ACCOUNT_NOT_FOUND', 400)
     } else {
-      throw new CheckinError('不支持的签到范围，请在账号行逐个签到。', 'UNSUPPORTED_SCOPE', 400)
+      scope = 'all'
+      rows = allRows
+      if (!rows.length) {
+        return { ok: false, scope, trigger, total: 0, ran: 0, skipped: 0, results: [], captchaJobs: [], message: '还没有可签到的账号，请先添加账号。' }
+      }
     }
 
     const today = beijingDayKey(this.#now())

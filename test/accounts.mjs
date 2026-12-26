@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { Socket } from 'node:net'
 import test from 'node:test'
-import { apply } from '../index.js'
+import { apply } from '../status.js'
 import { applyToken, readSelection, resolveCurrent } from '../accounts.js'
 
 // 测试不碰真实的桌面端登录文件。
@@ -35,7 +35,7 @@ const A_NEW = jwt('pu-account-a', { iat: nowSec() - 60 })
 
 function fixture({ legacy = '', pluginConfig = {} } = {}) {
   const routes = []
-  const adapter = { options: { id: 'raccoon-thinking-adapter' } }
+const adapter = { options: { id: 'raccoon' } }
   let config = { enabledModels: [] }
   let record
   let queue = Promise.resolve()

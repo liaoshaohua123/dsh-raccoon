@@ -7,7 +7,7 @@ import test from 'node:test'
 
 process.env.RACCOON_STATUS_DESKTOP_AUTH = join(tmpdir(), `nonexistent-raccoon-auth-${process.pid}.json`)
 
-import { apply } from '../index.js'
+import { apply } from '../status.js'
 import {
   CheckinError, CheckinService, beijingDayKey, deviceIdFor, findTodayGrant, inspectDailyClaim,
   claimDailyWithCaptcha, parseDailyPointClaim,
@@ -311,9 +311,6 @@ test('HTTP /checkin route: owner + write-token guard, full run -> captcha -> cla
 
   assert.equal((await invoke({ peer: { principal: { kind: 'user' } } })).status, 403);
   assert.equal((await invoke({ body: { action: 'run' }, withToken: false })).status, 403);
-  const badScope = await invoke({ body: { action: 'run', scope: 'other' } });
-  assert.equal(badScope.status, 400);
-  assert.match(badScope.data.error, /不支持的签到范围/);
 
   t.mock.method(globalThis, 'fetch', async (url) => {
     const p = new URL(String(url)).pathname;

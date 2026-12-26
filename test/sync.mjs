@@ -11,7 +11,7 @@ const authFile = join(dir, 'auth.json')
 // 桌面端登录文件的路径由环境变量给出；必须在 apply() 之前定好。
 process.env.RACCOON_STATUS_DESKTOP_AUTH = authFile
 
-const { apply } = await import('../index.js')
+const { apply } = await import('../status.js')
 const { resolveCurrent } = await import('../accounts.js')
 
 Socket.prototype.connect = () => { throw new Error('Network disabled') }

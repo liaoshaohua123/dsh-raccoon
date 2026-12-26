@@ -1,0 +1,6 @@
+- insert:
+    - id: raccoon
+      name: '@liaoshaohua123/dsh-raccoon'
+      config:
+        defaultEffort: medium
+        diagnostics: true

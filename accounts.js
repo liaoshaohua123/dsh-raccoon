@@ -1,7 +1,7 @@
 /**
  * 小浣熊账号簿 —— 多账号的唯一真相。
  *
- * 契约（与 @liaoshaohua123/dsh-raccoon-adapter 共用的 v1 记录格式）：
+ * 契约（同包模型渠道共用的 v1 记录格式）：
  *   { kind:'grant', payload:{ version:1, active:<id|null>, accounts:[{id,label,token,meta?}],
  *                            desktop:{autoApply}, selectionRevision } }
  *
