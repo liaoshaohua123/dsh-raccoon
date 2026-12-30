@@ -401,7 +401,7 @@ test('switching to the add-account page keeps login and desktop sync off the acc
       '/sync': {
         ok: true,
         desktop: {
-          found: true, file: 'fixtures/auth.json', state: 'other',
+          found: true, file: 'C:\\Users\\x\\.office-raccoon\\auth.json', state: 'other',
           enabled: true, updatedAt: '2026-12-21T09:00:00.000Z', expiresAt: '2027-01-20T09:00:00.000Z', daysLeft: 29,
         },
       },
@@ -632,6 +632,46 @@ test('hidden models are listed but cannot be checked, even with nothing saved', 
   change.type('input:在模型选择栏显示 Hidden route', true)
   await new Promise(resolve => setTimeout(resolve, 5))
   assert.equal(requests.slice(before).filter(r => r.path === '/selection').length, 0)
+})
+
+test('model page edits context window and max output tokens and saves them with the selection', async () => {
+  const models = [
+    { id: 'sn-visible', label: 'Visible', visible: true, multiplier: 1, effectiveMultiplier: 1,
+      billingStatus: 'normal', billingNote: '', contextWindow: 512000, maxTokens: 100000,
+      vision: true, thinking: { supported: true, canDisable: true } },
+  ]
+  const { mini, section, requests } = loadSection({
+    responses: {
+      '/overview': OVERVIEW,
+      '/models': { ok: true, checkedAt: '2026-12-27T09:00:00.000Z', models },
+      '/selection': { ok: true, enabledModels: ['sn-visible'], adapterPresent: true, modelOverrides: {} },
+      '/write-context': { ok: true, writeToken: 'a'.repeat(64) },
+      '/sync': { ok: true, desktop: { found: false, file: 'auth.json', state: 'unavailable', enabled: true } },
+    },
+  })
+  const first = await mini.run(() => section.component({ t: k => k }))
+  first.click('模型管理')
+  await mini.run(() => section.component({ t: k => k }))
+  const types = await mini.run(() => section.component({ t: k => k }))
+  const contextInput = types.inputs.find(i => i['aria-label'] === '上下文窗口 Visible')
+  const outputInput = types.inputs.find(i => i['aria-label'] === '最大输出量 Visible')
+  assert.ok(contextInput && outputInput)
+  assert.equal(contextInput.disabled, false)
+  types.type('input:上下文窗口 Visible', '256K')
+  await mini.run(() => section.component({ t: k => k }))
+  const typed = await mini.run(() => section.component({ t: k => k }))
+  typed.type('input:最大输出量 Visible', '32000')
+  await mini.run(() => section.component({ t: k => k }))
+  const dirty = await mini.run(() => section.component({ t: k => k }))
+  assert.match(dirty.page, /有未保存的改动/)
+  dirty.click('保存')
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const post = requests.find(r => r.path === '/selection' && r.method === 'POST')
+  assert.ok(post, '保存应调用 /selection')
+  assert.deepEqual(post.body, {
+    enabledModels: ['sn-visible'],
+    modelOverrides: { 'sn-visible': { contextWindow: 256000, maxTokens: 32000 } },
+  })
 })
 
 test('a host without /overview still renders the table from /accounts and /status', async () => {

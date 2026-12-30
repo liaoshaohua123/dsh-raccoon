@@ -31,8 +31,8 @@
  *   GET  /checkin           -> { ok, today, autoCheckin, accounts, history }
  *   POST /checkin           -> { action:'run', scope:'one', id } | { action:'claim', ticket, captchaParam } | { action:'auto', autoCheckin }
  *   GET  /models            -> { ok, checkedAt, models[], error?, noCredential? }
- *   GET  /selection         -> { ok, enabledModels[], adapterPresent }
- *   POST /selection         -> { ok, enabledModels[] }
+ *   GET  /selection         -> { ok, enabledModels[], modelOverrides, adapterPresent }
+ *   POST /selection         -> { ok, enabledModels[], modelOverrides }
  *   GET  /write-context     -> { ok, writeToken }
  */
 
@@ -120,6 +120,9 @@ window.__ModuleLoader__.load({
 .rcs-check{display:flex;align-items:center;justify-content:center;width:100%;height:100%;cursor:pointer}
 .rcs-check input{width:15px;height:15px;cursor:pointer;accent-color:var(--dsw-alias-brand-primary)}
 .rcs-check input:disabled{cursor:default;opacity:.5}
+.rcs-limit{width:78px;height:28px;padding:0 6px;border:0.5px solid var(--rcs-line);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;font-variant-numeric:tabular-nums}
+.rcs-limit:disabled{opacity:.5;cursor:not-allowed}
+.rcs-limit::placeholder{color:var(--dsw-alias-label-secondary);opacity:.8}
 .rcs-savebar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:2px}
 .rcs-status{font-size:12px;line-height:1.6}
 .rcs-status.ok{color:var(--dsw-alias-state-success-primary)}
@@ -472,6 +475,93 @@ window.__ModuleLoader__.load({
       if (left.length !== right.length) return false;
       const set = new Set(right);
       return left.every((id) => set.has(id));
+    }
+
+    // 与 DSH 内置模型设置一致：容量可写 8192、64K 或 1M，落盘存正整数 token 数。
+    function parseCapacity(text) {
+      const trimmed = String(text ?? '').trim();
+      if (!trimmed) return undefined;
+      const match = /^(\d+(?:\.\d+)?)\s*([kKmM])?$/.exec(trimmed);
+      if (!match) return Number.NaN;
+      const scale = match[2] && match[2].toLowerCase() === 'k' ? 1000
+        : match[2] && match[2].toLowerCase() === 'm' ? 1000000 : 1;
+      const scaled = Number(match[1]) * scale;
+      const rounded = Math.round(scaled);
+      return Math.abs(scaled - rounded) < 1e-6 ? rounded : scaled;
+    }
+
+    function formatCapacity(value) {
+      if (!Number.isInteger(value) || value <= 0) return String(value);
+      if (value % 1000000 === 0) return `${value / 1000000}M`;
+      if (value % 1000 === 0) return `${value / 1000}K`;
+      return String(value);
+    }
+
+    /** 只保留合法的容量覆盖。 */
+    function cleanOverrides(value) {
+      const out = {};
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+      for (const [id, row] of Object.entries(value)) {
+        if (typeof id !== 'string' || !id || !row || typeof row !== 'object' || Array.isArray(row)) continue;
+        const next = {};
+        if (Number.isSafeInteger(row.contextWindow) && row.contextWindow > 0) next.contextWindow = row.contextWindow;
+        if (Number.isSafeInteger(row.maxTokens) && row.maxTokens > 0) next.maxTokens = row.maxTokens;
+        if (Object.keys(next).length > 0) out[id] = next;
+      }
+      return out;
+    }
+
+    function sameOverrides(left, right) {
+      const a = left || {};
+      const b = right || {};
+      const ids = new Set([...Object.keys(a), ...Object.keys(b)]);
+      for (const id of ids) {
+        for (const field of ['contextWindow', 'maxTokens']) {
+          if ((a[id] && a[id][field] !== undefined ? a[id][field] : null)
+            !== (b[id] && b[id][field] !== undefined ? b[id][field] : null)) return false;
+        }
+      }
+      return true;
+    }
+
+    /** 把编辑中的文本草稿折算成要落盘的 token 数；留空字段表示跟随默认。 */
+    function buildOverrides(texts, saved) {
+      const result = {};
+      for (const [id, row] of Object.entries(saved || {})) {
+        const next = { ...row };
+        const draft = texts[id];
+        if (draft) {
+          for (const field of ['contextWindow', 'maxTokens']) {
+            if (draft[field] === undefined) continue;
+            const value = parseCapacity(draft[field]);
+            if (value === undefined) delete next[field];
+            else if (!Number.isSafeInteger(value) || value <= 0) {
+              return {
+                error: `${field === 'contextWindow' ? '上下文窗口' : '最大输出量'}必须是正整数，例如 512K、64K 或 100000。`,
+              };
+            } else next[field] = value;
+          }
+        }
+        if (Object.keys(next).length > 0) result[id] = next;
+      }
+      // 全新编辑的模型（之前没有保存过覆盖）也要计算，包括只删字段的情况。
+      for (const [id, draft] of Object.entries(texts || {})) {
+        if (Object.prototype.hasOwnProperty.call(saved || {}, id)) continue;
+        const next = {};
+        for (const field of ['contextWindow', 'maxTokens']) {
+          if (draft[field] === undefined) continue;
+          const value = parseCapacity(draft[field]);
+          if (value === undefined) continue;
+          if (!Number.isSafeInteger(value) || value <= 0) {
+            return {
+              error: `${field === 'contextWindow' ? '上下文窗口' : '最大输出量'}必须是正整数，例如 512K、64K 或 100000。`,
+            };
+          }
+          next[field] = value;
+        }
+        if (Object.keys(next).length > 0) result[id] = next;
+      }
+      return { value: result, error: '' };
     }
 
     /** 表格底部的汇总，跟着当前这份 rows 重算。 */
@@ -1501,7 +1591,7 @@ window.__ModuleLoader__.load({
 
     // ── 模型管理页 ────────────────────────────────────────────────
 
-    function ModelsCard({ models, enabled, onToggle, saving, dirty, ready }) {
+    function ModelsCard({ models, enabled, onToggle, saving, dirty, limitError, ready, savedOverrides, limitTexts, onLimitChange }) {
       const [showAll, setShowAll] = React.useState(false);
       const all = Array.isArray(models) ? models : [];
       if (!all.length) {
@@ -1514,6 +1604,12 @@ window.__ModuleLoader__.load({
       // 隐藏模型是桌面端内部路由，不提供勾选，显示为未勾选 + 不可勾选。
       const checked = enabled.length === 0 ? null : new Set(enabled);
       const isOn = (m) => m.visible === true && (checked === null || checked.has(m.id));
+      const limitText = (m, field) => {
+        const draft = limitTexts && limitTexts[m.id] ? limitTexts[m.id][field] : undefined;
+        if (draft !== undefined) return draft;
+        const saved = savedOverrides && savedOverrides[m.id] ? savedOverrides[m.id][field] : undefined;
+        return saved === undefined ? '' : formatCapacity(saved);
+      };
       const rows = shown.map((m) => {
         let pill = h('span', { className: 'rcs-pill' }, '正常');
         if (m.billingStatus === 'limited_free' || m.effectiveMultiplier === 0) pill = h('span', { className: 'rcs-pill free' }, '限免');
@@ -1521,6 +1617,17 @@ window.__ModuleLoader__.load({
         const effStrong = (m.effectiveMultiplier !== null && m.multiplier !== null && m.effectiveMultiplier < m.multiplier) || m.effectiveMultiplier === 0;
         const hidden = m.visible !== true;
         const on = isOn(m);
+        const limitInput = (field, label) => h('input', {
+          className: 'rcs-limit',
+          type: 'text',
+          inputMode: 'numeric',
+          value: limitText(m, field),
+          placeholder: m[field] === null || m[field] === undefined ? '默认' : formatCapacity(m[field]),
+          disabled: saving || !ready || hidden,
+          'aria-label': `${label} ${m.label || m.id}`,
+          title: hidden ? '隐藏模型仅供查看' : `留空跟随上游默认${m[field] ? `（${formatCapacity(m[field])}）` : ''}`,
+          onChange: (event) => { if (!hidden) onLimitChange(m.id, field, event.target.value) },
+        });
         return h('tr', { key: m.id, className: hidden ? 'off' : on ? 'on' : undefined },
           h('td', null,
             h('label', { className: 'rcs-check', title: hidden ? '隐藏模型仅供查看，不能进入模型选择栏' : undefined },
@@ -1537,8 +1644,8 @@ window.__ModuleLoader__.load({
           h('td', null, fmtMult(m.multiplier)),
           h('td', { style: { fontWeight: effStrong ? 700 : 400, color: effStrong ? 'var(--dsw-alias-state-success-primary)' : 'inherit' } }, fmtMult(m.effectiveMultiplier)),
           h('td', null, pill, m.billingNote ? h('div', { className: 'rcs-muted', style: { marginTop: 2 } }, m.billingNote) : null),
-          h('td', null, m.contextWindow === null ? '—' : `${Math.round(m.contextWindow / 1000)}K`),
-          h('td', null, m.maxTokens === null ? '—' : `${Math.round(m.maxTokens / 1000)}K`),
+          h('td', null, limitInput('contextWindow', '上下文窗口')),
+          h('td', null, limitInput('maxTokens', '最大输出量')),
           h('td', null, m.vision ? '是' : ''),
           h('td', null, m.thinking && m.thinking.supported ? (m.thinking.canDisable ? '可关' : '常开') : '—'));
       });
@@ -1557,11 +1664,11 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'rcs-btn primary',
-            disabled: saving || !ready || !dirty,
+            disabled: saving || !ready || !dirty || Boolean(limitError),
             onClick: () => onToggle(null, null),
           }, saving ? '保存中…' : '保存'),
           h('span', { className: dirty ? 'rcs-status dirty' : 'rcs-muted' },
-            !ready ? '等待读取已保存的配置' : dirty ? '有未保存的改动' : '勾选已与模型选择栏一致'),
+            !ready ? '等待读取已保存的配置' : dirty ? '有未保存的改动' : '模型设置与选择栏一致'),
           h('span', { className: 'rcs-muted' }, '｜'),
           h('button', {
             type: 'button',
@@ -1580,9 +1687,12 @@ window.__ModuleLoader__.load({
           ? h('button', { type: 'button', className: 'rcs-btn', onClick: () => setShowAll((value) => !value) },
             showAll ? '只看可见模型' : `显示全部（含 ${hiddenCount} 个隐藏，不可勾选）`)
           : null,
+        limitError ? h('div', { className: 'rcs-status err', role: 'alert' }, limitError) : null,
         h('div', { className: 'rcs-note' },
           '勾选并保存后写进小浣熊适配器的 ', h('code', null, 'enabledModels'), ' 配置；适配器随之重启，模型选择栏会自动刷新。',
-          '未勾选任何可见模型时视为不限制（显示目录里的全部可见模型）；隐藏模型不可勾选，也不会进入模型选择栏。'));
+          '未勾选任何可见模型时视为不限制（显示目录里的全部可见模型）；隐藏模型不可勾选，也不会进入模型选择栏。',
+          h('br'),
+          '上下文窗口 / 最大输出量可填 token 数或 512K、64K、1M 这类写法，留空跟随上游默认；改完与勾选一起点「保存」生效。'));
     }
 
     function ModelPage({ title, active, revision, openAccounts }) {
@@ -1594,6 +1704,10 @@ window.__ModuleLoader__.load({
       const [enabled, setEnabled] = React.useState([]);
       /** 未保存的草稿；null 表示与已落盘一致。 */
       const [draft, setDraft] = React.useState(null);
+      /** 已落盘的容量覆盖（模型 id → { contextWindow?, maxTokens? }，正整数 token）。 */
+      const [overrides, setOverrides] = React.useState({});
+      /** 编辑中的容量文本；空字符串表示清空该字段的覆盖。 */
+      const [limitTexts, setLimitTexts] = React.useState({});
       const [saving, setSaving] = React.useState(false);
       const [saveMsg, setSaveMsg] = React.useState(null);
       const requestVersion = React.useRef(0);
@@ -1621,6 +1735,8 @@ window.__ModuleLoader__.load({
           const result = await getJson('/selection');
           if (result && result.ok) {
             setEnabled(Array.isArray(result.enabledModels) ? result.enabledModels : []);
+            setOverrides(cleanOverrides(result.modelOverrides));
+            setLimitTexts({});
             setReady(true);
           } else if (result && result.error) setSaveMsg({ tone: 'err', text: result.error });
         } catch (caught) {
@@ -1639,21 +1755,39 @@ window.__ModuleLoader__.load({
 
       // 草稿为空数组代表「全不选」，与「不限制」在落盘层同义，这里保持一致。
       const current = draft === null ? enabled : draft;
-      const dirty = draft !== null && !sameSet(draft, enabled);
+      const selectionDirty = draft !== null && !sameSet(draft, enabled);
+      const overridesDraft = buildOverrides(limitTexts, overrides);
+      const limitError = overridesDraft.error;
+      const limitsDirty = !limitError && Object.keys(limitTexts).length > 0
+        && !sameOverrides(overridesDraft.value, overrides);
+      const dirty = selectionDirty || limitsDirty;
+
+      const onLimitChange = React.useCallback((id, field, text) => {
+        setSaveMsg(null);
+        setLimitTexts((previous) => ({ ...previous, [id]: { ...(previous[id] || {}), [field]: text } }));
+      }, []);
 
       /** 勾选变化 / 全选 / 全不选 / 保存，都由这一个入口处理。 */
       const onToggle = React.useCallback((id, next) => {
         setSaveMsg(null);
         if (id === null) {
-          const payload = current;
+          if (overridesDraft.error) {
+            setSaveMsg({ tone: 'err', text: overridesDraft.error });
+            return;
+          }
+          const payload = { enabledModels: current, modelOverrides: overridesDraft.value };
           setSaving(true);
-          getJson('/selection', { enabledModels: payload })
+          getJson('/selection', payload)
             .then(result => {
-              if (!result.ok) throw new Error(result.error || '未能保存模型勾选。');
-              const saved = Array.isArray(result.enabledModels) ? result.enabledModels : payload;
+              if (!result.ok) throw new Error(result.error || '未能保存模型设置。');
+              const saved = Array.isArray(result.enabledModels) ? result.enabledModels : payload.enabledModels;
+              const savedOverrides = result.modelOverrides !== undefined
+                ? cleanOverrides(result.modelOverrides) : payload.modelOverrides;
               setEnabled(saved);
               setDraft(null);
-              setSaveMsg({ tone: 'ok', text: `已保存 ${saved.length || '全部'} 个模型；模型选择栏已刷新。` });
+              setOverrides(savedOverrides);
+              setLimitTexts({});
+              setSaveMsg({ tone: 'ok', text: `已保存 ${saved.length || '全部'} 个模型与容量设置；模型选择栏已刷新。` });
             })
             .catch((caught) => {
               setSaveMsg({ tone: 'err', text: `保存失败：${(caught && caught.message) || caught}` });
@@ -1675,7 +1809,7 @@ window.__ModuleLoader__.load({
           : current).filter((id) => !hiddenIds.has(id)));
         if (next) base.add(id); else base.delete(id);
         setDraft([...base]);
-      }, [current, data]);
+      }, [current, data, overridesDraft]);
 
       return h(React.Fragment, null,
         h('div', { className: 'rcs-head' },
@@ -1698,7 +1832,11 @@ window.__ModuleLoader__.load({
           onToggle,
           saving,
           dirty,
+          limitError,
           ready,
+          savedOverrides: overrides,
+          limitTexts,
+          onLimitChange,
         }) : null,
         saveMsg
           ? h('div', { className: saveMsg.tone === 'ok' ? 'rcs-status ok' : 'rcs-status err', role: 'status' }, saveMsg.text)

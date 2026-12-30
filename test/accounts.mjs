@@ -157,6 +157,33 @@ test('selector pricing shares one background catalog read, refreshes on changes 
   assert.equal(requests, 5)
 })
 
+test('selector catalog exposes upstream models and announces model-only additions', async (t) => {
+  const { invoke, pricing, events } = fixture({ legacy: A })
+  let models = [{
+    name: 'sn-kimi-k3-2-flash', description: 'Kimi-K3.2-Flash', visible: true, billing_multiplier: 1,
+    tags: ['vision'],
+    params: {
+      context_window: 512000, max_tokens: 100000,
+      raccoon_thinking: {
+        supported: true, can_disable: false,
+        display_levels: [{ value: 'level_1' }, { value: 'level_3' }, { value: 'level_5' }],
+      },
+    },
+  }]
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { categories: [{ models }] } }))
+  assert.deepEqual((await pricing.selectorCatalog()).models, [])
+  await invoke({ path: '/models' })
+  assert.equal(events.length, 1)
+  const first = await pricing.selectorCatalog()
+  assert.deepEqual(first.models.map(m => m.id), ['sn-kimi-k3-2-flash'])
+  assert.equal(first.models[0].thinking.canDisable, false)
+  // 新模型没有任何倍率角标：价格表不变，但目录变了，也必须通知选择栏刷新。
+  models = [...models, { name: 'sn-later', description: 'Later', visible: true }]
+  await invoke({ path: '/models' })
+  assert.equal(events.length, 2)
+  assert.deepEqual((await pricing.selectorCatalog()).models.map(m => m.id), ['sn-kimi-k3-2-flash', 'sn-later'])
+})
+
 test('a profile with no credentials and no saved accounts lists zero accounts', async () => {
   const { invoke } = fixture()
   const { data } = await invoke()
@@ -416,6 +443,47 @@ test('account and model pages query only the data they show', async t => {
   paths.length = 0
   assert.equal((await invoke({ path: '/models' })).data.ok, true)
   assert.deepEqual(paths, ['model_catalog'])
+})
+
+test('model selection saves capacity overrides, allows partial updates and rejects invalid values', async () => {
+  const { invoke } = fixture({ legacy: A })
+  const initial = await invoke({ path: '/selection' })
+  assert.deepEqual(initial.data.enabledModels, [])
+  assert.deepEqual(initial.data.modelOverrides, {})
+  const saved = await invoke({
+    path: '/selection',
+    body: {
+      enabledModels: ['sn-glm-5-4'],
+      modelOverrides: { 'sn-glm-5-4': { contextWindow: 256000, maxTokens: 32000 } },
+    },
+  })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.data.ok, true)
+  assert.deepEqual(saved.data.enabledModels, ['sn-glm-5-4'])
+  assert.deepEqual(saved.data.modelOverrides, { 'sn-glm-5-4': { contextWindow: 256000, maxTokens: 32000 } })
+  const readBack = await invoke({ path: '/selection' })
+  assert.deepEqual(readBack.data.modelOverrides, { 'sn-glm-5-4': { contextWindow: 256000, maxTokens: 32000 } })
+  // 只改容量时不带 enabledModels：勾选保持原样。
+  const limitsOnly = await invoke({
+    path: '/selection',
+    body: { modelOverrides: { 'sn-glm-5-4': { maxTokens: 16000 } } },
+  })
+  assert.equal(limitsOnly.data.ok, true)
+  assert.deepEqual(limitsOnly.data.enabledModels, ['sn-glm-5-4'])
+  assert.deepEqual(limitsOnly.data.modelOverrides, { 'sn-glm-5-4': { maxTokens: 16000 } })
+  // 只改勾选时不带 modelOverrides：容量保持原样。
+  const enabledOnly = await invoke({ path: '/selection', body: { enabledModels: [] } })
+  assert.deepEqual(enabledOnly.data.enabledModels, [])
+  assert.deepEqual(enabledOnly.data.modelOverrides, { 'sn-glm-5-4': { maxTokens: 16000 } })
+  for (const bad of [0, -1, 1.5, '64K']) {
+    const rejected = await invoke({
+      path: '/selection',
+      body: { modelOverrides: { 'sn-glm-5-4': { maxTokens: bad } } },
+    })
+    assert.equal(rejected.status, 400)
+  }
+  assert.equal((await invoke({ path: '/selection', body: { modelOverrides: [] } })).status, 400)
+  assert.equal((await invoke({ path: '/selection', body: {} })).status, 400)
 })
 
 test('a signed-out book never falls back to the global ref', async t => {

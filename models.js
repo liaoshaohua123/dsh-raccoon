@@ -39,39 +39,96 @@ const catalog = [
   ['sn-glm-5-4', 'GLM-5.4', false, three, false],
   ['sn-glm-5-3-flash', 'GLM-5.3-Flash', false, three, false],
   ['sn-kimi-k3-1-pro', 'Kimi-K3.1-Pro', false, three, true],
+  // 2026-12-27 上游新上架；静态先加一份，避免首次目录请求回来前缺失。
+  ['sn-kimi-k3-2-flash', 'Kimi-K3.2-Flash', false, three, true, 512000, 100000],
 ]
 
-/** 目录里所有模型的 id，供状态页展示与勾选比对。 */
+/** 目录里所有模型（含静态清单）的 id。 */
 export const KNOWN_IDS = catalog.map(([id]) => id)
 
+// 上游 display_levels 的 level_N 对应 DSH/pi-ai 的思考强度键。
+const LEVEL_EFFORTS = { 1: 'minimal', 2: 'low', 3: 'medium', 4: 'high', 5: 'max' }
+
 /**
- * 构建模型列表。
- *
- * `enabled` 是「设置 › 小浣熊」里勾选并保存的 id 数组；null / 空数组表示不限制
- * （全开），这样清空勾选也不会把自己锁死在无模型可用。未知 id 被忽略，
- * 保证上游新上架、但适配器还没声明能力的模型不会凭空出现。
+ * 把最近一次上游 model_catalog 归一化目录里没有手写定义的可见模型补成描述行。
+ * 规则与上面的静态行保持一致；缺思考档位或解析不了的模型跳过，不猜测能力。
  */
-export function createModels(enabled, baseUrl = BASE) {
-  const allow = Array.isArray(enabled) && enabled.length > 0 ? new Set(enabled) : null
-  const rows = allow === null ? catalog : catalog.filter(([id]) => allow.has(id))
-  return rows.map(([id, name, disable, levels, vision, contextWindow = 1000000, maxTokens = 100000]) => ({
+function rowFromCatalog(model) {
+  if (!model || typeof model.id !== 'string' || !model.id || model.visible !== true) return null
+  const thinking = model.thinking
+  if (!thinking || thinking.supported !== true) return null
+  const levels = {}
+  for (const item of Array.isArray(thinking.levels) ? thinking.levels : []) {
+    const match = /^level_([1-5])$/.exec(String(item?.value ?? ''))
+    if (!match) continue
+    const key = LEVEL_EFFORTS[Number(match[1])]
+    if (key) levels[key] = Number(match[1])
+  }
+  if (Object.keys(levels).length === 0) return null
+  const name = typeof model.label === 'string' && model.label.trim() ? model.label.trim() : model.id
+  const contextWindow = Number.isFinite(model.contextWindow) && model.contextWindow > 0 ? model.contextWindow : 1000000
+  const maxTokens = Number.isFinite(model.maxTokens) && model.maxTokens > 0 ? model.maxTokens : 100000
+  return [model.id, name, thinking.canDisable === true, levels, model.vision === true, contextWindow, maxTokens]
+}
+
+/** 用户手改的容量只接受正整数；其它值当作没填，回落到默认值。 */
+function overrideValue(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+function describeModel([id, name, disable, levels, vision, contextWindow = 1000000, maxTokens = 100000], baseUrl, override) {
+  const contextLimit = overrideValue(override?.contextWindow) ?? contextWindow
+  const outputLimit = overrideValue(override?.maxTokens) ?? maxTokens
+  return {
     id, name, provider: ROUTE, baseUrl, api: 'openai-completions',
-    input: vision ? ['text', 'image'] : ['text'], contextWindow, maxTokens,
+    input: vision ? ['text', 'image'] : ['text'], contextWindow: contextLimit, maxTokens: outputLimit,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compat: { supportsDeveloperRole: false, supportsStore: false, supportsReasoningEffort: true,
       thinkingFormat: 'openai', maxTokensField: 'max_tokens' },
     reasoning: true,
     thinkingLevelMap: { off: disable ? 'off' : null,
       ...Object.fromEntries(EFFORTS.map(key => [key, levels[key] ? `level_${levels[key]}` : null])) },
-  }))
+  }
+}
+
+/**
+ * 构建模型列表。
+ *
+ * `enabled` 是「设置 › 小浣熊」里勾选并保存的 id 数组；null / 空数组表示不限制
+ * （全开），这样清空勾选也不会把自己锁死在无模型可用。
+ * `discovered` 是状态页从上游拉到的归一化模型目录：静态清单里没有的可见模型
+ * 会按其能力补进来，避免上游新上架后勾选保存了却在模型选择栏里消失。
+ * `overrides` 是「设置 › 小浣熊 → 模型管理」里手写的容量（模型 id →
+ * `{ contextWindow?, maxTokens? }`），优先级高于清单与上游目录。
+ */
+export function createModels(enabled, baseUrl = BASE, discovered = [], overrides = {}) {
+  const known = new Set(catalog.map(([id]) => id))
+  const rows = [...catalog]
+  for (const model of Array.isArray(discovered) ? discovered : []) {
+    const row = rowFromCatalog(model)
+    if (!row || known.has(row[0])) continue
+    known.add(row[0])
+    rows.push(row)
+  }
+  const allow = Array.isArray(enabled) && enabled.length > 0 ? new Set(enabled) : null
+  const selected = allow === null ? rows : rows.filter(([id]) => allow.has(id))
+  const limits = overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {}
+  return selected.map(row => describeModel(row, baseUrl, limits[row[0]]))
 }
 
 // Only migrate the channel preference. Never translate an explicit stale choice.
 export function defaultFor(model, preference) {
   const fallback = { minimal: 'low', low: 'minimal', medium: 'high', high: 'max', xhigh: 'max' }
-  const id = model.thinkingLevelMap[preference] ? preference : fallback[preference]
-  if (!model.thinkingLevelMap[id]) throw new Error(`无可用默认档位：${model.id}`)
-  return id
+  const map = model.thinkingLevelMap
+  const id = map[preference] ? preference : fallback[preference]
+  if (map[id]) return id
+  // 动态补进来的模型可能没有常写的邻近档位；退到最近的可选档位，仍不选 off。
+  const order = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+  const available = order.filter(key => map[key])
+  if (available.length === 0) throw new Error(`无可用默认档位：${model.id}`)
+  const target = order.indexOf(preference)
+  available.sort((a, b) => Math.abs(order.indexOf(a) - target) - Math.abs(order.indexOf(b) - target))
+  return available[0]
 }
 
 export function translate(payload, model, baseUrl = BASE) {

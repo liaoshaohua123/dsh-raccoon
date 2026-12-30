@@ -1,11 +1,11 @@
 {
   "name": "@liaoshaohua123/dsh-raccoon",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "SenseTime Raccoon for DSH Desktop: model provider with native reasoning levels, plus the Settings page for accounts, credits, daily check-in, login and model selection.",
   "type": "module",
   "engines": {
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.3.0-rc.4 || ^0.4.0-rc.2"
   },
   "exports": {
     ".": "./index.js",

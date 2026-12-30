@@ -17,20 +17,30 @@ async function resolveAccountToken(credentials, ref) {
   return typeof value === 'string' && value ? value : undefined
 }
 
+/** 稳定指纹：目录变化时才换 profile，避免每次列模型都重建。 */
+function catalogKey(models) {
+  return JSON.stringify(models.map(model => [model.id, model.name, model.input, model.contextWindow,
+    model.maxTokens, model.thinkingLevelMap]))
+}
+
 // DSH validates against both the catalog and the prepared call. Both must agree,
 // including for models that have no Medium. Preserve the parent's captured stream.
 class RaccoonAdapter extends PiAiAdapter {
-  constructor(options, defaults, readBadges) {
+  constructor(options, state, readBadges) {
     super(options)
-    this.defaults = defaults
+    this.state = state
     this.readBadges = readBadges
   }
+  async syncCatalog() {
+    return typeof this.state.sync === 'function' ? this.state.sync() : null
+  }
   async listModels(provider) {
+    const snapshot = provider === ROUTE ? await this.syncCatalog() : null
     const models = await super.listModels(provider)
     if (provider !== ROUTE || models.length === 0) return models
     // Status is an optional companion; catalog failures must not affect routing.
     try {
-      const badges = await this.readBadges()
+      const badges = snapshot?.badges instanceof Map ? snapshot.badges : await this.readBadges()
       return badges?.size ? models.map(model => {
         const badge = badges.get(model.id)
         return badge ? { ...model, badge } : model
@@ -40,10 +50,14 @@ class RaccoonAdapter extends PiAiAdapter {
     }
   }
   describe(info) {
-    return { ...info, reasoning: { ...info.reasoning, defaultEffort: this.defaults.get(info.id) } }
+    return { ...info, reasoning: { ...info.reasoning, defaultEffort: this.state.bundle.defaults.get(info.id) } }
   }
-  async resolveModel(...args) { return this.describe(await super.resolveModel(...args)) }
+  async resolveModel(...args) {
+    if (args[0] === ROUTE) await this.syncCatalog()
+    return this.describe(await super.resolveModel(...args))
+  }
   async prepareCall(...args) {
+    if (args[0] === ROUTE) await this.syncCatalog()
     const prepared = await super.prepareCall(...args)
     const model = this.describe(prepared.model)
     return { model, stream: options => prepared.stream({ ...options,
@@ -51,37 +65,55 @@ class RaccoonAdapter extends PiAiAdapter {
   }
   stream(options) {
     return super.stream({ ...options,
-      reasoningEffort: options.reasoningEffort ?? this.defaults.get(options.model) })
+      reasoningEffort: options.reasoningEffort ?? this.state.bundle.defaults.get(options.model) })
   }
 }
 
 export function apply(ctx, config) {
   const ref = credentialRef('RACCOON_TOKEN')
   const baseUrl = resolveBaseUrl(config.modelApiOrigin)
-  const models = createModels(config.enabledModels ?? [], baseUrl)
-  const defaults = new Map(models.map(m => [m.id, defaultFor(m, config.defaultEffort ?? 'medium')]))
   const record = createRecorder(ctx, config.diagnostics !== false)
-  const piProvider = {
-    id: ROUTE, name: DISPLAY, baseUrl,
-    auth: { apiKey: { name: DISPLAY, resolve: async ({ credential }) => ({
-      auth: credential?.key ? { apiKey: credential.key } : {}, source: DISPLAY,
-    }) } },
-    getModels: () => models,
-    streamSimple: protocol(completions.streamSimple, (payload, model) => translate(payload, model, baseUrl), record),
-    stream: protocol(completions.stream, (payload, model) => translate(payload, model, baseUrl), record),
+  const prepareHeaders = config.groupUsage === false ? undefined : installUsageGrouping(ctx, config.syncUsageTitle !== false)
+  function buildBundle(discovered) {
+    const models = createModels(config.enabledModels ?? [], baseUrl, discovered, config.modelOverrides ?? {})
+    const defaults = new Map(models.map(m => [m.id, defaultFor(m, config.defaultEffort ?? 'medium')]))
+    const piProvider = {
+      id: ROUTE, name: DISPLAY, baseUrl,
+      auth: { apiKey: { name: DISPLAY, resolve: async ({ credential }) => ({
+        auth: credential?.key ? { apiKey: credential.key } : {}, source: DISPLAY,
+      }) } },
+      getModels: () => models,
+      streamSimple: protocol(completions.streamSimple, (payload, model) => translate(payload, model, baseUrl), record),
+      stream: protocol(completions.stream, (payload, model) => translate(payload, model, baseUrl), record),
+    }
+    const profile = {
+      provider: ROUTE, displayName: DISPLAY, api: 'openai-completions', baseURL: baseUrl,
+      apiKeyEnv: ref, piProvider,
+      headers: { 'X-Client-Platform': 'desktop-windows', 'X-Client-Version': 'v1.0.35' },
+      streamIdleTimeoutMs: 300000, maxRequestImageBytes: 20 * 1024 * 1024, maxRequestImages: 50,
+      imageOffloadCountQuantum: 10, requestImageBudgetCount: 20, requestImagePixelBudget: 2048 ** 2,
+      retryPolicy: resolveRetryPolicy({ mode: 'normal', maxRetries: 2, retryableCodes: ['TRANSPORT'] }, 'raccoon-test'),
+      configuredMaxTokens: new Map(models.map(m => [m.id, m.maxTokens])), modelErrors: new Map(),
+    }
+    return { models, defaults, profiles: new Map([[ROUTE, profile]]) }
   }
-  const profile = {
-    provider: ROUTE, displayName: DISPLAY, api: 'openai-completions', baseURL: baseUrl,
-    apiKeyEnv: ref, piProvider,
-    headers: { 'X-Client-Platform': 'desktop-windows', 'X-Client-Version': 'v1.0.35' },
-    streamIdleTimeoutMs: 300000, maxRequestImageBytes: 20 * 1024 * 1024, maxRequestImages: 50,
-    imageOffloadCountQuantum: 10, requestImageBudgetCount: 20, requestImagePixelBudget: 2048 ** 2,
-    retryPolicy: resolveRetryPolicy({ mode: 'normal', maxRetries: 2, retryableCodes: ['TRANSPORT'] }, 'raccoon-test'),
-    configuredMaxTokens: new Map(models.map(m => [m.id, m.maxTokens])), modelErrors: new Map(),
+  const state = { bundle: buildBundle([]), sync: null }
+  // 每次刷新模型列表时读取状态页缓存的账号最新目录；补充上游新增的可见模型。
+  state.sync = async () => {
+    try {
+      const service = ctx.get('raccoonModelPricing')
+      if (typeof service?.selectorCatalog !== 'function') return null
+      const snapshot = await service.selectorCatalog()
+      const discovered = Array.isArray(snapshot?.models) ? snapshot.models : []
+      const next = buildBundle(discovered)
+      if (catalogKey(next.models) !== catalogKey(state.bundle.models)) state.bundle = next
+      return snapshot
+    } catch {
+      return null
+    }
   }
-  const profiles = new Map([[ROUTE, profile]])
   const adapter = new RaccoonAdapter({
-    profiles: () => profiles,
+    profiles: () => state.bundle.profiles,
     // Explicitly selected local account only; no login files, token cache or account fallback.
     auth: {},
     resolveApiKey: async () => {
@@ -92,8 +124,8 @@ export function apply(ctx, config) {
     resolveAttachments: () => ctx.get('attachments'),
     resolveImageAccess: (store, image) => resolveImageAttachmentAccess(store,
       path => ctx.get('fs')?.processPathFromHostPath(path), image),
-    prepareHeaders: config.groupUsage === false ? undefined : installUsageGrouping(ctx),
-  }, defaults, () => ctx.get('raccoonModelPricing')?.selectorBadges())
+    prepareHeaders,
+  }, state, () => ctx.get('raccoonModelPricing')?.selectorBadges())
   // The registry ties this handle to the plugin fiber and removes it on unload.
   ctx.llm.registerAdapter([ROUTE], adapter)
 }

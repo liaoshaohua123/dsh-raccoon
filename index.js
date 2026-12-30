@@ -23,8 +23,15 @@ export const Config = z.object({
   defaultEffort: z.union(EFFORTS).default('medium'),
   diagnostics: z.boolean().default(true),
   groupUsage: z.boolean().default(true),
+  syncUsageTitle: z.boolean().default(true),
   // 「设置 › 小浣熊 → 模型管理」勾选并保存的模型 id。空数组 = 不限制。
   enabledModels: z.array(z.string()).default([]),
+  // 同一页手写的上下文窗口 / 最大输出量（token 数），按模型 id 存；
+  // 留空的字段回落到内置清单或上游目录的值。
+  modelOverrides: z.dict(z.object({
+    contextWindow: z.number().step(1).min(1),
+    maxTokens: z.number().step(1).min(1),
+  })).default({}),
   // 模型网关源站；留空用默认源站，也可用环境变量 RACCOON_API_ORIGIN 覆盖。
   modelApiOrigin: z.string().default(''),
 

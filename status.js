@@ -564,7 +564,7 @@ function createStatus(ctx, endpoints, desktopAuthPath) {
 
   function catalogFor(auth) {
     const tag = hashToken(auth.token)
-    if (catalogEntry?.tag !== tag) catalogEntry = { tag, badges: new Map(), at: 0, pending: null }
+    if (catalogEntry?.tag !== tag) catalogEntry = { tag, badges: new Map(), models: [], at: 0, pending: null }
     return catalogEntry
   }
 
@@ -582,8 +582,12 @@ function createStatus(ctx, endpoints, desktopAuthPath) {
       entry.pending = null
       entry.at = now()
       const badges = pricingBadges(result.models)
+      // 目录请求失败时保留上一份可用目录，别把模型选择栏清空。
+      const models = result.ok ? result.models : (entry.models ?? [])
       const changed = JSON.stringify([...entry.badges]) !== JSON.stringify([...badges])
+        || JSON.stringify(entry.models ?? []) !== JSON.stringify(models)
       entry.badges = badges
+      entry.models = models
       if (changed && catalogEntry === entry && !catalogDisposed) ctx.emit('llm/models-updated', ADAPTER_ROUTE)
       return result
     })
@@ -599,13 +603,17 @@ function createStatus(ctx, endpoints, desktopAuthPath) {
   }
 
   // Model discovery must not block on a price request. The event refreshes the
-  // picker's shared directory as soon as the pricing snapshot is available.
-  async function selectorBadges() {
+  // picker's shared directory as soon as the pricing and catalog snapshot is available.
+  async function selectorCatalog() {
     const auth = await readToken()
-    if (catalogDisposed || !auth.ok || describeToken(auth.token).expired) return new Map()
+    if (catalogDisposed || !auth.ok || describeToken(auth.token).expired) return { badges: new Map(), models: [] }
     const entry = catalogFor(auth)
     if (now() - entry.at >= SELECTOR_CATALOG_TTL_MS) void refreshCatalog(entry, auth.token).catch(() => {})
-    return entry.badges
+    return { badges: entry.badges, models: entry.models ?? [] }
+  }
+
+  async function selectorBadges() {
+    return (await selectorCatalog()).badges
   }
 
   function disposeCatalog() {
@@ -867,7 +875,7 @@ function createStatus(ctx, endpoints, desktopAuthPath) {
     }
   }
 
-  return { read, inspect, applyDesktop, accept, invalidate, models, selectorBadges, disposeCatalog, overview, probeAccount }
+  return { read, inspect, applyDesktop, accept, invalidate, models, selectorBadges, selectorCatalog, disposeCatalog, overview, probeAccount }
 }
 
 function json(res, status, body) {
@@ -919,6 +927,56 @@ function currentEnabled(ctx, entry) {
   }
 }
 
+const MODEL_LIMIT_FIELDS = ['contextWindow', 'maxTokens']
+const MAX_MODEL_OVERRIDES = 200
+
+/** 校验并归一化模型容量覆盖：{ [id]: { contextWindow?: 正整数, maxTokens?: 正整数 } }。 */
+function normalizeModelOverrides(input) {
+  if (input === undefined) return { ok: true, value: undefined }
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, error: 'modelOverrides 必须是以模型 id 为键的对象。' }
+  }
+  const entries = Object.entries(input)
+  if (entries.length > MAX_MODEL_OVERRIDES) {
+    return { ok: false, error: `模型容量覆盖项过多（最多 ${MAX_MODEL_OVERRIDES} 个）。` }
+  }
+  const out = {}
+  for (const [id, row] of entries) {
+    if (typeof id !== 'string' || !id.trim()) {
+      return { ok: false, error: '模型 id 必须是非空字符串。' }
+    }
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+      return { ok: false, error: `模型 ${id} 的容量设置必须是对象。` }
+    }
+    const next = {}
+    for (const field of MODEL_LIMIT_FIELDS) {
+      const raw = row[field]
+      if (raw === undefined || raw === null) continue
+      if (!Number.isSafeInteger(raw) || raw < 1) {
+        return {
+          ok: false,
+          error: `${id} 的${field === 'contextWindow' ? '上下文窗口' : '最大输出量'}必须是正整数 token 数。`,
+        }
+      }
+      next[field] = raw
+    }
+    if (Object.keys(next).length > 0) out[id] = next
+  }
+  return { ok: true, value: out }
+}
+
+/** 读当前生效的模型容量覆盖（含继承层）；坏数据当作没填。 */
+function currentModelOverrides(ctx, entry) {
+  try {
+    const row = ctx.configEditor.configuration().find((item) => item.entry === entry)
+    const merged = { ...(row?.inherited ?? {}), ...(row?.override ?? {}) }
+    const checked = normalizeModelOverrides(merged.modelOverrides ?? {})
+    return checked.ok && checked.value ? checked.value : {}
+  } catch {
+    return {}
+  }
+}
+
 export function apply(ctx, config = {}) {
   const webServer = ctx.get('webServer') ?? ctx.webServer
   if (!webServer) return
@@ -942,7 +1000,10 @@ export function apply(ctx, config = {}) {
       else ctx.logger?.info?.('raccoon-status: 启动自动签到已执行：%s', outcome.result?.message || '已完成')
     }).catch(() => {})
   }
-  ctx.provide('raccoonModelPricing', { selectorBadges: status.selectorBadges })
+  ctx.provide('raccoonModelPricing', {
+    selectorBadges: status.selectorBadges,
+    selectorCatalog: status.selectorCatalog,
+  })
   ctx.effect(() => status.disposeCatalog)
   // Desktop validates the app origin before forwarding, then strips Origin and
   // Sec-Fetch-Site. Never treat absent headers alone as permission to write.
@@ -1111,28 +1172,57 @@ export function apply(ctx, config = {}) {
     const url = new URL(req.url, 'http://127.0.0.1')
     const path = url.pathname.slice(ROUTE.length) || '/'
     try {
-      // 勾选保存：写 adapter 的 config.enabledModels，adapter 重启后模型栏自动刷新。
+      // 勾选与容量保存：写 adapter 的 config.enabledModels / modelOverrides，
+      // adapter 重启后模型栏与容量自动刷新。
       if (path === '/selection') {
         if (req.method === 'GET') {
           const entry = adapterEntry(ctx)
           if (!entry) {
             return json(res, 200, { ok: false, error: '找不到小浣熊适配器那一行，勾选无法生效。', adapterPresent: false })
           }
-          return json(res, 200, { ok: true, adapterPresent: true, enabledModels: currentEnabled(ctx, entry) })
+          return json(res, 200, {
+            ok: true,
+            adapterPresent: true,
+            enabledModels: currentEnabled(ctx, entry),
+            modelOverrides: currentModelOverrides(ctx, entry),
+          })
         }
         if (req.method !== 'POST') return json(res, 405, { ok: false, error: '只支持 GET / POST' })
-        if (peer?.principal?.kind !== 'owner') return json(res, 403, { ok: false, error: '仅 DSH 所有者可修改模型勾选。' })
+        if (peer?.principal?.kind !== 'owner') return json(res, 403, { ok: false, error: '仅 DSH 所有者可修改模型设置。' })
         if (!guardWrite(req, res)) return
         const body = await readJson(req)
-        const wanted = Array.isArray(body?.enabledModels) ? body.enabledModels : null
-        if (wanted === null) return json(res, 400, { ok: false, error: 'enabledModels 必须是字符串数组。' })
-        const ids = [...new Set(wanted.filter((id) => typeof id === 'string' && id.trim()))]
+        const hasEnabled = body?.enabledModels !== undefined
+        const hasOverrides = body?.modelOverrides !== undefined
+        if (!hasEnabled && !hasOverrides) {
+          return json(res, 400, { ok: false, error: '需要 enabledModels 或 modelOverrides。' })
+        }
+        if (hasEnabled && !Array.isArray(body.enabledModels)) {
+          return json(res, 400, { ok: false, error: 'enabledModels 必须是字符串数组。' })
+        }
+        const parsedOverrides = normalizeModelOverrides(body?.modelOverrides)
+        if (!parsedOverrides.ok) return json(res, 400, { ok: false, error: parsedOverrides.error })
         const entry = adapterEntry(ctx)
         if (!entry) {
           return json(res, 200, { ok: false, error: '找不到小浣熊适配器那一行，勾选无法生效。', adapterPresent: false })
         }
+        const beforeEnabled = currentEnabled(ctx, entry)
+        const beforeOverrides = currentModelOverrides(ctx, entry)
+        const ids = hasEnabled
+          ? [...new Set(body.enabledModels.filter((id) => typeof id === 'string' && id.trim()))]
+          : beforeEnabled
+        const overrides = parsedOverrides.value ?? beforeOverrides
+        if (JSON.stringify(ids) === JSON.stringify(beforeEnabled)
+          && JSON.stringify(overrides) === JSON.stringify(beforeOverrides)) {
+          return json(res, 200, {
+            ok: true,
+            adapterPresent: true,
+            enabledModels: beforeEnabled,
+            modelOverrides: beforeOverrides,
+            savedAt: new Date().toISOString(),
+          })
+        }
         try {
-          await ctx.configEditor.editRow(entry, (current) => ({ ...current, enabledModels: ids }))
+          await ctx.configEditor.editRow(entry, (current) => ({ ...current, enabledModels: ids, modelOverrides: overrides }))
         } catch (error) {
           return json(res, 200, {
             ok: false,
@@ -1146,6 +1236,7 @@ export function apply(ctx, config = {}) {
           ok: true,
           adapterPresent: true,
           enabledModels: after ? currentEnabled(ctx, after) : ids,
+          modelOverrides: after ? currentModelOverrides(ctx, after) : overrides,
           savedAt: new Date().toISOString(),
         })
       }

@@ -40,6 +40,7 @@ const host = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
 const loadHost = id => import(pathToFileURL(host.resolve(id)).href)
 const { Context } = await loadHost('@deepseek-ai/cordis')
 const { LlmRuntime, markAgentLoopRequest } = await loadHost('@deepseek-ai/dsh-llm')
+const { executeSessionTitleLlm } = await loadHost('@deepseek-ai/dsh-session-title-llm')
 const [row] = host('yaml').parse(read('cordis.patch.yml'))[0].insert
 function mount(config = row.config, key = 'dummy', overrides = {}) {
   let adapter
@@ -67,6 +68,7 @@ const expected = {
   'sn-deepseek-v4-1-flash-1017': toggle, 'sn-deepseek-v4-1-flash-1214': toggle,
   'sn-qwen4-max': toggle, 'sn-minimax-m4': { minimal: 1, low: 2, medium: 3, high: 4, max: 5 },
   'sn-glm-5-4': three, 'sn-glm-5-3-flash': three, 'sn-kimi-k3-1-pro': three,
+  'sn-kimi-k3-2-flash': three,
 }
 async function call(model, reasoningEffort, extra = {}, instance = adapter) {
   const prepared = await instance.prepareCall(provider, model)
@@ -120,6 +122,67 @@ test('catalog multiplier badges match exact model IDs without changing request m
   available = false
   assert.deepEqual(await instance.listModels(provider), base)
 })
+test('upstream model catalog additions become selectable in saved and unlimited selections', async () => {
+  const future = {
+    id: 'sn-future-v9', label: 'Future-V9', visible: true, vision: true,
+    contextWindow: 256000, maxTokens: 32000,
+    thinking: { supported: true, canDisable: true, levels: [
+      { value: 'level_1' }, { value: 'level_2' }, { value: 'level_3' }, { value: 'level_4' }, { value: 'level_5' },
+    ] },
+  }
+  const catalogModels = [
+    { ...future, id: 'raccoon-hidden-v1', visible: false },
+    future,
+    { id: 'sn-no-think', label: 'NoThink', visible: true, thinking: null },
+    { ...future, label: 'Duplicate' },
+  ]
+  const pricing = {
+    selectorBadges: async () => new Map(),
+    selectorCatalog: async () => ({ badges: new Map(), models: catalogModels }),
+  }
+  const picked = mount({ ...row.config, diagnostics: false, enabledModels: ['sn-glm-5-4', future.id] }, 'dummy',
+    { get: service => service === 'raccoonModelPricing' ? pricing : undefined })
+  const models = await picked.listModels(provider)
+  assert.deepEqual(models.map(m => m.id).sort(), ['sn-future-v9', 'sn-glm-5-4'])
+  assert.equal(models.find(m => m.id === future.id).inputModalities.includes('image'), true)
+  assert.equal(models.find(m => m.id === 'sn-glm-5-4').name, 'GLM-5.4')
+  const info = await picked.resolveModel(provider, future.id)
+  assert.equal(info.context.contextWindow, 256000)
+  assert.equal(info.defaultMaxTokens, 32000)
+  assert.deepEqual(info.reasoning.efforts.map(e => e.id), ['off', 'minimal', 'low', 'medium', 'high', 'max'])
+  const chunks = await call(future.id, 'medium', { maxTokens: 64 }, picked)
+  assert.equal(chunks.at(-1)?.reason?.kind, 'stop')
+  assert.equal(requests.at(-1).body.raccoon_thinking_level, 'level_3')
+  assert.equal(requests.at(-1).body.max_tokens, 64)
+  const unlimited = mount({ ...row.config, diagnostics: false, enabledModels: [] }, 'dummy',
+    { get: service => service === 'raccoonModelPricing' ? pricing : undefined })
+  const allIds = (await unlimited.listModels(provider)).map(m => m.id)
+  assert.ok(allIds.includes(future.id))
+  assert.ok(!allIds.includes('raccoon-hidden-v1'))
+  assert.ok(!allIds.includes('sn-no-think'))
+})
+test('saved context window and max output overrides reach model metadata and request defaults', async () => {
+  const config = {
+    ...row.config, diagnostics: false, enabledModels: ['sn-glm-5-4'],
+    modelOverrides: { 'sn-glm-5-4': { contextWindow: 256000, maxTokens: 32000 } },
+  }
+  const instance = mount(config)
+  const info = await instance.resolveModel(provider, 'sn-glm-5-4')
+  assert.equal(info.context.contextWindow, 256000)
+  assert.equal(info.defaultMaxTokens, 32000)
+  const chunks = await call('sn-glm-5-4', 'medium', {}, instance)
+  assert.equal(chunks.at(-1)?.reason?.kind, 'stop')
+  const direct = createModels(['sn-glm-5-4'], undefined, [], {
+    'sn-glm-5-4': { contextWindow: 128000, maxTokens: 8192 },
+  })
+  assert.equal(direct[0].contextWindow, 128000)
+  assert.equal(direct[0].maxTokens, 8192)
+  const invalid = createModels(['sn-glm-5-4'], undefined, [], {
+    'sn-glm-5-4': { contextWindow: 0, maxTokens: -1 },
+  })
+  assert.equal(invalid[0].contextWindow, 1000000)
+  assert.equal(invalid[0].maxTokens, 100000)
+})
 
 test('bundle, configuration, localized display and isolated registration', async () => {
   const pkg = JSON.parse(read('package.json'))
@@ -138,7 +201,7 @@ test('bundle, configuration, localized display and isolated registration', async
   const models = await adapter.listModels(provider)
   assert.deepEqual([...new Set(models.map(m => m.provider))], ['raccoon-test'])
   assert.deepEqual(models.map(m => m.id).sort(), Object.keys(expected).sort())
-  assert.equal(models.filter(m => m.inputModalities.includes('image')).length, 5)
+  assert.equal(models.filter(m => m.inputModalities.includes('image')).length, 6)
 })
 for (const [model, wire] of Object.entries(expected)) {
   test(model + ' — full level matrix, defaults and SSE', async () => {
@@ -317,6 +380,15 @@ function hostFixture(config = {}, services = {}) {
 
 const groupOf = ({ headers }) => ({ session: headers.get('X-Raccoon-Session-ID'), turn: headers.get('X-Raccoon-Turn-ID') })
 const uuidV7 = /^[\da-f]{8}-[\da-f]{4}-7[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i
+const titleOf = ({ headers }) => {
+  const value = headers.get('X-Raccoon-Title')
+  return value === null ? null : Buffer.from(value, 'latin1').toString('utf8')
+}
+const withTitles = (snapshots, derived = [user]) => ({
+  sessions: { get: id => [`session-${sessionA}`, `session-${sessionB}`].includes(id)
+    ? { id, deriveMessages: () => derived } : undefined },
+  sessionTitle: { get: session => snapshots.get(session.id) },
+})
 
 test('official grouping headers: tool steps and retries share a turn; new turns stay in the same dialog', async () => {
   const { stream } = hostFixture()
@@ -344,12 +416,49 @@ test('official grouping headers: tool steps and retries share a turn; new turns 
   for (const call of calls) {
     assert.equal(call.headers.get('authorization'), 'Bearer dummy')
     assert.equal(call.headers.get('x-client-platform'), 'desktop-windows')
+    assert.equal(titleOf(call), 'fixture')
     assert.equal(call.body.raccoon_thinking_level, 'level_5')
   }
 })
 
-test('concurrent dialogs are isolated and only agent-loop requests are grouped', async () => {
-  const { stream } = hostFixture()
+test('the DSH first-prompt title request groups even before the first chat request', async () => {
+  const firstPrompt = { id: 'user-first', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: 'First prompt fixture' }] }
+  const { llm, stream } = hostFixture({}, withTitles(new Map(), [firstPrompt]))
+  const events = []
+  const session = { id: `session-${sessionA}`, append: (type, data) => events.push({ type, data }) }
+  const start = requests.length
+  const title = await executeSessionTitleLlm({ llm }, {
+    maxInputBytes: 256, maxOutputTokens: 260, timeoutMs: 2000,
+  }, { session, route: { provider, model }, signal: new AbortController().signal }, 'session-title-first-prompt-llm', {
+    slot: { resolve: async (route) => ({ route, configure: (controls) => controls }) },
+    system: 'Title instruction', input: 'First prompt fixture', messageSeqs: [1], selectReasoningEffort: () => 'minimal',
+  })
+  assert.equal(title.finish.kind, 'stop')
+  assert.deepEqual(events.map(e => e.type), ['session/title-llm-request'])
+  assert.equal((await stream()).at(-1).reason.kind, 'stop')
+  const calls = requests.slice(start)
+  assert.equal(calls.length, 2)
+  const [titleCall, chatCall] = calls
+  assert.equal(titleCall.body.max_tokens, 260)
+  assert.equal(titleCall.body.messages.filter(message => message.role === 'system').length, 1)
+  assert.equal(titleCall.body.messages.find(message => message.role === 'system').content, 'Title instruction')
+  assert.deepEqual(titleCall.body.messages.at(-1).content, [{ type: 'text', text: 'First prompt fixture' }])
+  const [titleGroup, chatGroup] = calls.map(groupOf)
+  assert.match(titleGroup.session, uuidV7)
+  assert.notEqual(titleGroup.session, sessionA)
+  assert.equal(chatGroup.session, titleGroup.session)
+  assert.match(titleGroup.turn, uuidV7)
+  assert.notEqual(chatGroup.turn, titleGroup.turn)
+  assert.deepEqual(calls.map(titleOf), ['First pr', 'fixture'])
+})
+
+test('concurrent dialogs are isolated; only live session-title auxiliaries are grouped', async () => {
+  const services = withTitles(new Map([
+    [`session-${sessionA}`, { title: '第一组 📌', source: { kind: 'user' } }],
+    [`session-${sessionB}`, { title: 'Other group', source: { kind: 'provider' } }],
+  ]))
+  const { stream } = hostFixture({}, services)
   const signal = new AbortController().signal
   const start = requests.length
   const results = await Promise.all([
@@ -359,11 +468,16 @@ test('concurrent dialogs are isolated and only agent-loop requests are grouped',
     stream({ signal, purpose: 'compaction', maxTokens: 264 }),
     stream({ signal, marked: false, maxTokens: 265 }),
     stream({ signal, session: 'unknown-id', maxTokens: 266 }),
-    hostFixture({ groupUsage: false }).stream({ signal, maxTokens: 267 }),
+    hostFixture({ groupUsage: false }, services).stream({ signal, maxTokens: 267 }),
+    stream({ session: sessionB, purpose: 'session-title', marked: false, maxTokens: 268 }),
+    stream({ session: '498da838-82fa-45d3-8c34-952c551bf7c3', purpose: 'session-title', marked: false, maxTokens: 269 }),
+    stream({ sessionId: undefined, purpose: 'session-title', marked: false, maxTokens: 270 }),
+    hostFixture({ groupUsage: false }, services).stream({ purpose: 'session-title', marked: false, maxTokens: 271 }),
+    hostFixture({ syncUsageTitle: false }, services).stream({ purpose: 'session-title', marked: false, maxTokens: 272 }),
   ])
   assert.ok(results.every(chunks => chunks.at(-1)?.reason?.kind === 'stop'))
   const calls = requests.slice(start)
-  assert.equal(calls.length, 7)
+  assert.equal(calls.length, 12)
   const byCap = Object.fromEntries(calls.map(call => [call.body.max_tokens, groupOf(call)]))
   const sessionAGroup = byCap[261].session
   const sessionBGroup = byCap[262].session
@@ -372,8 +486,103 @@ test('concurrent dialogs are isolated and only agent-loop requests are grouped',
   assert.match(sessionBGroup, uuidV7)
   assert.notEqual(sessionBGroup, sessionB)
   assert.notEqual(sessionAGroup, sessionBGroup)
-  const turns = [261, 262].map(cap => byCap[cap].turn)
+  assert.equal(byCap[263].session, sessionAGroup)
+  assert.equal(byCap[272].session, sessionAGroup)
+  assert.equal(byCap[268].session, sessionBGroup)
+  const turns = [261, 262, 263, 268, 272].map(cap => byCap[cap].turn)
   for (const turn of turns) assert.match(turn, uuidV7)
-  assert.notEqual(turns[0], turns[1])
-  for (const cap of [263, 264, 265, 266, 267]) assert.deepEqual(byCap[cap], { session: null, turn: null })
+  assert.equal(new Set(turns).size, turns.length)
+  for (const cap of [264, 265, 266, 267, 269, 270, 271]) assert.deepEqual(byCap[cap], { session: null, turn: null })
+  const titlesByCap = Object.fromEntries(calls.map(call => [call.body.max_tokens, titleOf(call)]))
+  assert.equal(titlesByCap[261], '第一组 📌')
+  assert.equal(titlesByCap[262], 'Other group')
+  assert.equal(titlesByCap[263], '第一组 📌')
+  assert.equal(titlesByCap[268], 'Other group')
+  for (const cap of [264, 265, 266, 267, 269, 270, 271, 272]) assert.equal(titlesByCap[cap], null)
+})
+
+test('use the current accepted title only; later title and rename do not split a bill', async () => {
+  const snapshots = new Map()
+  const { stream } = hostFixture({}, withTitles(snapshots))
+  const id = `session-${sessionA}`
+  const signal = new AbortController().signal
+  const start = requests.length
+  await stream({ signal })
+  snapshots.set(id, { title: 'prompt excerpt', source: { kind: 'fallback' } })
+  await stream({ signal })
+  snapshots.set(id, { title: '中文标题 🦝', source: { kind: 'provider' } })
+  await stream({ signal })
+  snapshots.set(id, { title: '手动改名 · Café', source: { kind: 'user' } })
+  await stream({ signal })
+  const calls = requests.slice(start)
+  assert.deepEqual(calls.map(titleOf), ['fixture', 'fixture', '中文标题 🦝', '手动改名 · Café'])
+  assert.ok(groupOf(calls[0]).turn)
+  for (const call of calls) assert.deepEqual(groupOf(call), groupOf(calls[0]))
+  assert.doesNotMatch(JSON.stringify(calls.map(call => call.body)), /prompt excerpt|中文标题|手动改名/)
+})
+
+test('first prompt excerpt titles requests until DSH accepts a title', async () => {
+  const snapshots = new Map()
+  const { stream } = hostFixture({}, withTitles(snapshots))
+  const id = `session-${sessionA}`
+  const signal = new AbortController().signal
+  const start = requests.length
+  const long = { id: 'user-long', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: '今天天气真不错啊我们出去玩吧' }] }
+  await stream({ signal, messages: [long] })
+  snapshots.set(id, { title: '今天天气真不错啊', source: { kind: 'fallback' } })
+  await stream({ signal, messages: [long] })
+  await stream({ signal, purpose: 'session-title', marked: false })
+  snapshots.set(id, { title: '模型标题', source: { kind: 'provider', provider: 'fixture' } })
+  await stream({ signal, messages: [long] })
+  const short = { id: 'user-short', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: '  第一行\n\t第二\u0000行  ' }] }
+  snapshots.delete(id)
+  await stream({ signal, messages: [short] })
+  const calls = requests.slice(start)
+  assert.deepEqual(calls.map(titleOf),
+    ['今天天气真不错啊', '今天天气真不错啊', 'fixture', '模型标题', '第一行 第二行'])
+  for (const [index, call] of calls.entries()) {
+    assert.equal(groupOf(call).session, groupOf(calls[0]).session)
+    if (index === 2) assert.notEqual(groupOf(call).turn, groupOf(calls[0]).turn)
+    else assert.equal(groupOf(call).turn, groupOf(calls[0]).turn)
+  }
+})
+
+test('prompt excerpt uses the first eligible human text and whole code points', async () => {
+  const { stream } = hostFixture()
+  const start = requests.length
+  const injected = { id: 'context-1', role: 'user', source: { kind: 'context' },
+    content: [{ type: 'text', text: 'NOT THE PROMPT' }] }
+  const imageOnly = { id: 'user-1', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'image', attachment: {} }] }
+  const human = { id: 'user-2', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: '🦝'.repeat(9) }] }
+  await stream({ messages: [injected, imageOnly, human] })
+  const empty = { id: 'user-3', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: ' \n ' }] }
+  await stream({ messages: [empty] })
+  const calls = requests.slice(start)
+  assert.deepEqual(calls.map(titleOf), ['🦝'.repeat(8), null])
+})
+
+test('title opt-out, invalid titles and lookup failures preserve grouping and replies', async () => {
+  const id = `session-${sessionA}`
+  const snapshots = new Map([[id, { title: 'Valid title', source: { kind: 'user' } }]])
+  const services = withTitles(snapshots)
+  const start = requests.length
+  const results = [await hostFixture({ syncUsageTitle: false }, services).stream()]
+  const { stream } = hostFixture({}, services)
+  for (const title of [' ', 'bad\r\nline', '🦝'.repeat(129)]) {
+    snapshots.set(id, { title, source: { kind: 'user' } })
+    results.push(await stream())
+  }
+  results.push(await hostFixture({}, { ...services, sessionTitle: { get() { throw new Error('fixture') } } }).stream())
+  const calls = requests.slice(start)
+  assert.equal(calls.length, 5)
+  assert.ok(results.every(chunks => chunks.at(-1)?.reason?.kind === 'stop'))
+  assert.ok(calls.every(call => {
+    const group = groupOf(call)
+    return uuidV7.test(group.session) && group.session !== sessionA && group.turn && titleOf(call) === null
+  }))
 })
